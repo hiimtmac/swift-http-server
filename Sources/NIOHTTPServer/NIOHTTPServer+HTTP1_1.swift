@@ -142,6 +142,23 @@ extension NIOHTTPServer {
         }
     }
 
+    /// Preserves HTTP/1.0's default-close behavior when the request is converted
+    /// to HTTPTypes, where the request version is no longer available.
+    private final class HTTP10ConnectionCloseHandler: ChannelInboundHandler, Sendable {
+        typealias InboundIn = HTTPServerRequestPart
+        typealias InboundOut = HTTPServerRequestPart
+
+        func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+            switch self.unwrapInboundIn(data) {
+            case .head(var head) where head.version == .http1_0 && !head.isKeepAlive:
+                head.headers.replaceOrAdd(name: "connection", value: "close")
+                context.fireChannelRead(self.wrapInboundOut(.head(head)))
+            default:
+                context.fireChannelRead(data)
+            }
+        }
+    }
+
     /// Configures the HTTP/1.1 server pipeline and the keep-alive handler.
     func setupHTTP1_1Connection(
         channel: any Channel,
@@ -149,6 +166,7 @@ extension NIOHTTPServer {
     ) -> EventLoopFuture<HTTPRequestChannelAndCancellationSignal> {
         channel.pipeline.configureHTTPServerPipeline().flatMapThrowing {
 
+            try channel.pipeline.syncOperations.addHandler(HTTP10ConnectionCloseHandler())
             try channel.pipeline.syncOperations.addHandler(HTTP1ToHTTPServerCodec(secure: isSecure))
             try channel.pipeline.syncOperations.addHandler(HTTPKeepAliveHandler())
             try channel.pipeline.syncOperations.addTimeoutHandlers(
